@@ -111,3 +111,75 @@ fn smtp_send_uses_real_loopback_conversation() {
     let bad = mail.SmtpSend("", "x", "a@b.c", mixed, "s", "b");
     Assert(!bad.Ok && bad.Error == "empty host");
 }
+
+@Test
+fn auth_plain_payload_contains_nul_separated_credentials() {
+    AssertEq(mail.Ehlo("client.test"), "EHLO client.test\r\n");
+    let nul: string = Crypto.HexDecode("00");
+    AssertEq(mail.AuthPlainPayload("user", "p@ss"), Crypto.Base64Encode(nul + "user" + nul + "p@ss"));
+    AssertEq(mail.AuthPlainLine("user", "p@ss"), "AUTH PLAIN " + Crypto.Base64Encode(nul + "user" + nul + "p@ss") + "\r\n");
+}
+
+fn smtp_auth_sink(addr: Channel<string>, received: Channel<string>, auth: Channel<string>, done: Channel<int>) {
+    let listener = Net.TcpListen("127.0.0.1:0");
+    addr.Send(Net.LocalAddr(listener));
+    let h: int64 = Net.TcpAccept(listener);
+    Net.SetTimeout(h, 5000);
+    Net.TcpSend(h, "220 sink ESMTP\r\n");
+    var line: string = "";
+    var data: string = "";
+    var in_data: bool = false;
+    while (true) {
+        let c: string = Net.TcpRecv(h, 1);
+        if (c == "") { break; }
+        line += c;
+        if (line.EndsWith("\r\n")) {
+            if (in_data) {
+                if (line == ".\r\n") {
+                    received.Send(data);
+                    in_data = false;
+                    Net.TcpSend(h, "250 queued\r\n");
+                } else {
+                    data += line;
+                }
+            } else if (line.StartsWith("EHLO ")) {
+                Net.TcpSend(h, "250-sink\r\n250 AUTH PLAIN\r\n");
+            } else if (line.StartsWith("AUTH PLAIN ")) {
+                auth.Send(line);
+                Net.TcpSend(h, "235 authenticated\r\n");
+            } else if (line.StartsWith("MAIL FROM:")) {
+                Net.TcpSend(h, "250 ok\r\n");
+            } else if (line.StartsWith("RCPT TO:")) {
+                Net.TcpSend(h, "250 ok\r\n");
+            } else if (line == "DATA\r\n") {
+                Net.TcpSend(h, "354 go\r\n");
+                in_data = true;
+            } else if (line == "QUIT\r\n") {
+                Net.TcpSend(h, "221 bye\r\n");
+                break;
+            }
+            line = "";
+        }
+    }
+    Net.Close(h);
+    Net.Close(listener);
+    done.Send(1);
+}
+
+@Test
+fn smtp_send_auth_uses_ehlo_multiline_and_plain() {
+    let addr: Channel<string> = Channel.Create(1);
+    let received: Channel<string> = Channel.Create(1);
+    let auth: Channel<string> = Channel.Create(1);
+    let done: Channel<int> = Channel.Create(1);
+    wang func smtp_auth_sink(addr, received, auth, done);
+    let host: string = addr.Receive();
+    let to: List<string> = List.New();
+    to.Push("b@example.com");
+    let res = mail.SmtpSendAuth(host, "client.test", "a@example.com", to, "hi", "body", "user", "p@ss");
+    Assert(res.Ok && res.Code == 250);
+    AssertEq(auth.Receive(), mail.AuthPlainLine("user", "p@ss"));
+    Assert(received.Receive().Contains("From: a@example.com"));
+    let bad = mail.SmtpSendAuth("", "x", "a@b.c", to, "s", "b", "u", "p");
+    Assert(!bad.Ok && bad.Error == "empty host");
+}
