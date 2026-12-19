@@ -1,0 +1,83 @@
+// wang-mail — MIME message builder and SMTP command rendering.
+
+fn CRLF() -> string { return Crypto.HexDecode("0d0a"); }
+fn LF() -> string { return Crypto.HexDecode("0a"); }
+
+pub fn EncodeSubject(subject: string) -> string {
+    return "=?UTF-8?B?" + Crypto.Base64Encode(subject) + "?=";
+}
+
+pub fn Wrap76(text: string) -> string {
+    var out: string = "";
+    var i: int64 = 0;
+    while (i < text.Len()) {
+        var take: int64 = 76;
+        if (i + take > text.Len()) { take = text.Len() - i; }
+        if (i > 0) { out += CRLF(); }
+        out += text.Substr(i as int32, take as int32);
+        i += take;
+    }
+    return out;
+}
+
+pub fn JoinAddresses(to: List<string>) -> string {
+    var out: string = "";
+    var i: int64 = 0;
+    while (i < to.Len()) {
+        if (i > 0) { out += ", "; }
+        out += to.Get(i as int32);
+        i += 1;
+    }
+    return out;
+}
+
+pub fn BuildMessage(from: string, to: List<string>, subject: string, body: string) -> string {
+    var out: string = "";
+    out += "From: " + from + CRLF();
+    out += "To: " + JoinAddresses(to) + CRLF();
+    out += "Subject: " + EncodeSubject(subject) + CRLF();
+    out += "MIME-Version: 1.0" + CRLF();
+    out += "Content-Type: text/plain; charset=UTF-8" + CRLF();
+    out += "Content-Transfer-Encoding: base64" + CRLF();
+    out += CRLF();
+    out += Wrap76(Crypto.Base64Encode(body));
+    return out;
+}
+
+// Prefix lines beginning with '.' by an extra '.' (RFC 5321 transparency).
+pub fn DotStuff(text: string) -> string {
+    var out: string = "";
+    var at_line_start: bool = true;
+    var i: int64 = 0;
+    while (i < text.Len()) {
+        let c: string = text.Substr(i as int32, 1);
+        if (at_line_start && c == ".") { out += "."; }
+        out += c;
+        if (c == LF()) { at_line_start = true; }
+        else { at_line_start = false; }
+        i += 1;
+    }
+    return out;
+}
+
+pub fn Helo(domain: string) -> string { return "HELO " + domain + CRLF(); }
+pub fn MailFrom(address: string) -> string { return "MAIL FROM:<" + address + ">" + CRLF(); }
+pub fn RcptTo(address: string) -> string { return "RCPT TO:<" + address + ">" + CRLF(); }
+pub fn DataCommand() -> string { return "DATA" + CRLF(); }
+pub fn QuitCommand() -> string { return "QUIT" + CRLF(); }
+
+pub class Reply {
+    Code: int64;
+    Text: string;
+}
+
+pub fn ParseReply(line: string) -> Reply {
+    var sp: int64 = line.IndexOf(" ");
+    if (sp < 0) { sp = line.Len(); }
+    let code_text: string = line.Substr(0, sp as int32);
+    var code: int64 = 0;
+    if (code_text.Len() == 3) { code = code_text.ToI64(); }
+    var text: string = "";
+    if (sp < line.Len()) { text = line.Substr((sp + 1) as int32, line.Len() - (sp + 1) as int32); }
+    return new Reply { Code: code, Text: text };
+}
