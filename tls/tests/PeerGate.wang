@@ -1,0 +1,11 @@
+import "../src/Lib.wang" as MailTls;
+fn main(){
+    const args=Os.Args();AssertEq(args.Len(),4);
+    const mode=args[0];const endpoint=args[1];const name=args[2];const ca=Crypto.HexDecodeBytes(args[3]);
+    const recipients:List<string> = List.New();recipients.Push("to@fixture.test");
+    const result=MailTls.SmtpSendVerified(endpoint,name,ca,"client.fixture","from@fixture.test",recipients,"fixture subject","synthetic body","fixture-user","fixture-secret",true,2000);
+    if(mode=="ok"){Assert(result.Ok&&!result.UnknownOutcome&&result.Code==250);}
+    else if(mode=="drop"){Assert(!result.Ok&&result.UnknownOutcome);}
+    else{Assert(!result.Ok&&!result.UnknownOutcome&&result.Code==0);}
+    Io.Println("PASS "+mode);
+}

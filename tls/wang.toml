@@ -1,0 +1,7 @@
+[package]
+name = "wang-mail-tls"
+version = "0.1.0"
+entry = "src/Lib.wang"
+description = "Optional implicit verified TLS submission with bounded SMTP engine"
+[dependencies]
+Mail = { git = "https://github.com/neko233-com/wang-mail", branch = "main" }

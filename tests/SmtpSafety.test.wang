@@ -1,0 +1,86 @@
+import "../src/Lib.wang" as Mail;
+
+class MockWire implements Mail.TrustedSmtpWire {
+    private readonly input:bytes;
+    private position:int32;
+    Wire:string;
+    Closed:bool;
+    Writes:int32;
+    FailWrite:int32;
+    fn WriteAll(data:bytes,deadline:int64)->bool{
+        self.Writes+=1;if(self.Writes==self.FailWrite){return false;}
+        self.Wire+=data.AsString();return Time.NowUs()<deadline;
+    }
+    fn ReadByte(deadline:int64)->int32{
+        if(self.position>=self.input.Len()||Time.NowUs()>=deadline){return -1;}
+        const b=self.input[self.position];self.position+=1;return b;
+    }
+    fn Close(){self.Closed=true;}
+}
+fn Mock(reply:string,fail:int32)->MockWire{
+    return new MockWire{input:reply.AsBytes(),position:0,Wire:"",Closed:false,Writes:0,FailWrite:fail};
+}
+fn Recipients()->List<string>{const rows:List<string> = List.New();rows.Push("to@fixture.test");return rows;}
+fn Submit(wire:Mail.TrustedSmtpWire,authenticate:bool)->Mail.SmtpResult{
+    return Mail.SubmitOwnedWire(wire,"client.fixture","from@fixture.test",Recipients(),"subject","payload","fixture","synthetic",authenticate,Time.NowUs()+1000000);
+}
+@Test
+fn PrevalidationNeverDispatches(){
+    const rows=Recipients();
+    const outside=Mail.SmtpSendAuth("192.0.2.1:25","client.fixture","from@fixture.test",rows,"s","b","u","p");
+    Assert(!outside.Ok&&!outside.UnknownOutcome);
+    const wire=Mock("",0);
+    const injected=Mail.SubmitOwnedWire(wire,"client.fixture\r\nDATA","from@fixture.test",rows,"s","b","u","p",true,Time.NowUs()+1000000);
+    Assert(!injected.Ok&&wire.Writes==0&&wire.Closed);
+    AssertEq(Mail.BuildMessage("x@fixture.test\r\nBcc: x@fixture.test",rows,"s","b"),"");
+    AssertEq(Mail.MailFrom("x@fixture.test>\r\nDATA"),"");
+    AssertEq(Mail.Helo("x\r\nDATA"),"");
+    AssertEq(Mail.ParseReply("2xx fake").Code,0);
+    rows.Push("to@fixture.test");Assert(!Mail.ValidSubmission("client.fixture","from@fixture.test",rows,"s","b","u","p",true));
+}
+@Test
+fn MultilineCodeAndCapabilityAreExact(){
+    for text in ["220-greeting\r\n250 incorrect\r\n","220 not terminated","220 bare newline\n"]{
+        const wire=Mock(text,0);const result=Submit(wire,false);
+        Assert(!result.Ok&&!result.UnknownOutcome&&wire.Closed&&wire.Writes==0);
+    }
+    const auth=Mock("220 hello\r\n250-greeting\r\n250 AUTH LOGIN\r\n",0);
+    const denied=Submit(auth,true);
+    Assert(!denied.Ok&&auth.Closed&&auth.Writes==1);
+    Assert(!auth.Wire.Contains("AUTH PLAIN")&&!auth.Wire.Contains("AUTH LOGIN"));
+    const wrong=Mock("220 hello\r\n250-greeting\r\n250 AUTH PLAIN\r\n535 invalid\r\n",0);
+    const rejected=Submit(wrong,true);
+    Assert(!rejected.Ok&&!rejected.UnknownOutcome&&wrong.Writes==2&&wrong.Closed);
+    Assert(!wrong.Wire.Contains("MAIL FROM")&&!wrong.Wire.Contains("AUTH LOGIN"));
+}
+@Test
+fn DeliveryBoundaryIsExactAndNoReplay(){
+    const prefix="220 greeting\r\n250 helo\r\n250 sender\r\n250 recipient\r\n354 send\r\n";
+    const dropped=Mock(prefix,0);const unknown=Submit(dropped,false);Assert(!unknown.Ok&&unknown.UnknownOutcome&&dropped.Closed&&dropped.Writes==5);
+    const failed=Mock(prefix,5);const partial=Submit(failed,false);Assert(!partial.Ok&&partial.UnknownOutcome&&failed.Closed&&failed.Writes==5);
+    const rejected=Mock(prefix+"550 rejected\r\n",0);const no=Submit(rejected,false);Assert(!no.Ok&&!no.UnknownOutcome&&no.Code==550&&rejected.Writes==5);
+    const accepted=Mock(prefix+"250 accepted\r\n",0);const yes=Submit(accepted,false);Assert(yes.Ok&&!yes.UnknownOutcome&&yes.Code==250&&accepted.Closed&&accepted.Writes==6);
+}
+
+fn StalledGreeting(address:Channel<string>,done:Channel<int64>){
+    const listener=Net.TcpListen("127.0.0.1:0");
+    address.Send(Net.LocalAddr(listener));
+    const socket=Net.TcpAccept(listener);
+    Time.SleepMs(100);
+    Net.Close(socket);Net.Close(listener);done.Send(1);
+}
+@Test
+fn AbsoluteDeadlineAndMultilineCap(){
+    const address:Channel<string> = Channel.Create(1);
+    const done:Channel<int64> = Channel.Create(1);
+    wang func StalledGreeting(address,done);
+    const endpoint=address.Receive();const start=Time.NowUs();
+    const result=Mail.SmtpSendLocalBounded(endpoint,"client.fixture","from@fixture.test",Recipients(),"s","b","","",false,40);
+    Assert(!result.Ok&&!result.UnknownOutcome);
+    Assert(Time.NowUs()-start<500000);AssertEq(done.Receive(),1);
+    var reply="220-first\r\n";
+    for i in 0..31 {reply+="220-more\r\n";}
+    reply+="220 finished\r\n";
+    const wire=Mock(reply,0);const cap=Submit(wire,false);
+    Assert(!cap.Ok&&!cap.UnknownOutcome&&wire.Closed&&wire.Writes==0);
+}

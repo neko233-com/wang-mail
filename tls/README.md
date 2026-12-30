@@ -1,0 +1,9 @@
+# wang-mail-tls
+
+Optional explicit compiler-owned verified implicit TLS 1.3 SMTP submission. Use canonical `MailTls` (git_package subdir tls) and `Mail` root, exact same repo commit in v3 application lock.
+
+`SmtpSendVerified(endpoint,trustedName,caDer,domain,from,to,subject,body,user,pass,authenticate,timeoutMs)` validates the SMTP envelope and the independent numeric IPv4 endpoint, DNS-style certificate name and explicit DER CA before connection. Certificate validation precedes SMTP greeting/commands/AUTH; no plaintext or STARTTLS fallback, native library installation, system CA guessing, DNS or mTLS. Same root bounded engine and absolute deadline, advertised AUTH PLAIN only, no automatic retries, explicit unknown delivery result. Private owned wire and TLS state.
+
+Current primary Mac CWANG=0 compiler19f2689062bb actual independent loopback TLS1.3 peer VM5/5 (success, wrong name, wrong CA, malformed EHLO no AUTH, dropped final reply unknown), native stock0 compiler empty PATH 2/2 (success, wrong CA). No real mail sent, live provider or production delivery/certificate-policy/other-platform claim. Python and OpenSSL are **maintainer synthetic peer tools only**, not consumer dependencies.
+
+To run the synthetic peer, prepare a private ordinary consumer directory with `Mail` and `MailTls` dependencies at the same reviewed full commit. Copy `tests/PeerGate.wang` as its entry and change the first relative import to `import MailTls;`. Install/check exact lock, then set `CWANG=0 WANG_GATE_COMPILER=/path/to/reviewed/wang WANG_GATE_PROJECT=/path/to/checked-consumer python3 -B tests/RunPeer.py`. Optional `WANG_GATE_LANE=native WANG_GATE_MODE=ok,wrong_ca` selects the narrow native check. All peer addresses are disposable loopback; no external mail, real credentials or arbitrary source execution.

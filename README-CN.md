@@ -2,6 +2,8 @@
 
 [English](README.md) | 简体中文
 
-MIME 消息构造器，支持 RFC 2047 UTF-8 主题、76 列 base64 正文、SMTP dot stuffing、SMTP 命令与应答解析，以及经过回环测试的明文 SMTP 提交客户端（无 TLS/AUTH）。
+有界 MIME 构造与显式本地 SMTP 测试提交。根模块明文仅允许标准数字回环地址 127.0.0.1:port，禁止发送真实凭据。地址、域名、控制字符、重复收件人、长度与超时在连接前检查。完整发送、同状态码 CRLF 多行响应，AUTH PLAIN 必须由服务器声明，不回退 LOGIN、不自动重试。
 
-明文 SMTP：`SmtpSend`（HELO）和 `SmtpSendAuth`（EHLO 多行、AUTH PLAIN 并回退 AUTH LOGIN）。未实现 TLS/STARTTLS。
+DATA 354 之后缺失或损坏最终应答时返回 UnknownOutcome，不能自动重放。已确认 250 不因 QUIT 失败改变。可选 [TLS 子包](tls/README.md) 提供显式证书名和 DER CA 的隐式 TLS 验证，绝不回退明文，未实现 STARTTLS。
+
+当前 Mac 19f2689 CWANG=0 根模块所有权检查通过，原有 VM8/8、新安全测试4/4；子模块独立本地合成 TLS1.3 测试 VM5/5、原生2/2。非真实邮件服务、投递保证或跨平台生产认证。

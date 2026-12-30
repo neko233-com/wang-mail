@@ -1,7 +1,7 @@
 # wang-mail agent guidance
 
 - Load [the repository skill](.agents/skills/wang-mail/SKILL.md) before changing or consuming this library. It contains exact API routing, known bounds, source pin and targeted validation.
-- Follow Wang canonical `const` / `var`, `@Test`, PascalCase names and exact import paths where the current compiler supports them.
+- Follow Wang canonical `const` / `var`, `@Test`, PascalCase module/import/dependency aliases and exact entry paths; preserve Git origin/subdir/commit identity, no retired aliases.
 - Prefer local incremental checks; reuse the configured shared dependency cache. Keep logs, temporary fixtures and generated build data out of commits. Do not assume authority to contact an external service or push unrelated files.
 - Update the skill when public APIs, failure semantics, dependencies, or verification commands change.
 
@@ -12,3 +12,5 @@
 - Never silently set `CWANG=1` or retry using a hosted toolchain after a stock failure. Unset transitional behavior or a link-only artifact is not proof of stock native execution. Report unsupported targets and actual gaps honestly.
 - `CWANG=1` is restricted to an explicitly selected user-supplied foreign C ABI, dynamic library or external provider. Current official adapters that still need a separately supplied archive may have explicitly selected `CWANG=1` transitional compatibility receipts only; this is not final/default acceptance. Keep exact pins and do not broaden runtime/platform claims.
 <!-- /wang-cwang-policy:v2 -->
+
+- Never send real mail or credentials from tests. Plaintext only exact numeric loopback; verified implicit TLS is optional separate child and no fallback. Unknown DATA outcome never automatically replay.

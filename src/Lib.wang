@@ -1,0 +1,265 @@
+// wang-mail — MIME message builder and SMTP command rendering.
+
+fn CRLF() -> string { return Crypto.HexDecode("0d0a"); }
+fn LF() -> string { return Crypto.HexDecode("0a"); }
+
+pub fn EncodeSubject(subject: string) -> string {
+    return "=?UTF-8?B?" + Crypto.Base64Encode(subject) + "?=";
+}
+
+pub fn Wrap76(text: string) -> string {
+    var out: string = "";
+    var i: int64 = 0;
+    while (i < text.Len()) {
+        var take: int64 = 76;
+        if (i + take > text.Len()) { take = text.Len() - i; }
+        if (i > 0) { out += CRLF(); }
+        out += text.Substr(i as int32, take as int32);
+        i += take;
+    }
+    return out;
+}
+
+pub fn JoinAddresses(to: List<string>) -> string {
+    var out: string = "";
+    var i: int64 = 0;
+    while (i < to.Len()) {
+        if (i > 0) { out += ", "; }
+        out += to.Get(i as int32);
+        i += 1;
+    }
+    return out;
+}
+
+pub fn BuildMessage(from: string, to: List<string>, subject: string, body: string) -> string {
+    if (!ValidEnvelope(from,to,subject,body)) { return ""; }
+    var out: string = "";
+    out += "From: " + from + CRLF();
+    out += "To: " + JoinAddresses(to) + CRLF();
+    out += "Subject: " + EncodeSubject(subject) + CRLF();
+    out += "MIME-Version: 1.0" + CRLF();
+    out += "Content-Type: text/plain; charset=UTF-8" + CRLF();
+    out += "Content-Transfer-Encoding: base64" + CRLF();
+    out += CRLF();
+    out += Wrap76(Crypto.Base64Encode(body));
+    return out;
+}
+
+// Prefix lines beginning with '.' by an extra '.' (RFC 5321 transparency).
+pub fn DotStuff(text: string) -> string {
+    var out: string = "";
+    var at_line_start: bool = true;
+    var i: int64 = 0;
+    while (i < text.Len()) {
+        const c: string = text.Substr(i as int32, 1);
+        if (at_line_start && c == ".") { out += "."; }
+        out += c;
+        if (c == LF()) { at_line_start = true; }
+        else { at_line_start = false; }
+        i += 1;
+    }
+    return out;
+}
+
+pub fn Helo(domain: string) -> string { if (!ValidDomain(domain)) { return ""; } return "HELO " + domain + CRLF(); }
+pub fn Ehlo(domain: string) -> string { if (!ValidDomain(domain)) { return ""; } return "EHLO " + domain + CRLF(); }
+pub fn AuthPlainPayload(user: string, pass: string) -> string {
+    return Crypto.Base64Encode(HasNul() + user + HasNul() + pass);
+}
+pub fn AuthPlainLine(user: string, pass: string) -> string { return "AUTH PLAIN " + AuthPlainPayload(user, pass) + CRLF(); }
+pub fn MailFrom(address: string) -> string { if (!ValidAddress(address)) { return ""; } return "MAIL FROM:<" + address + ">" + CRLF(); }
+pub fn RcptTo(address: string) -> string { if (!ValidAddress(address)) { return ""; } return "RCPT TO:<" + address + ">" + CRLF(); }
+pub fn DataCommand() -> string { return "DATA" + CRLF(); }
+pub fn QuitCommand() -> string { return "QUIT" + CRLF(); }
+
+pub class Reply {
+    Code: int64;
+    Text: string;
+}
+
+fn HasNul() -> string { return Crypto.HexDecode("00"); }
+
+pub fn ParseReply(line: string) -> Reply {
+    var sp: int64 = line.IndexOf(" ");
+    if (sp < 0) { sp = line.Len(); }
+    const code_text: string = line.Substr(0, sp as int32);
+    var code: int64 = 0;
+    if (code_text.Len() == 3 && Digits(code_text)) { code = code_text.ToI64(); if (code < 200 || code > 599) { code = 0; } }
+    var text: string = "";
+    if (sp < line.Len()) { text = line.Substr((sp + 1) as int32, line.Len() - (sp + 1) as int32); }
+    return new Reply { Code: code, Text: text };
+}
+
+
+fn Digits(text:string)->bool {
+    if (text.Len()==0) { return false; }
+    for i in 0..text.Len() { const c=text.Substr(i,1); if(c<"0"||c>"9"){return false;} }
+    return true;
+}
+fn AlphaNum(b:int32)->bool { return (b>=48&&b<=57)||(b>=65&&b<=90)||(b>=97&&b<=122); }
+fn ValidDomain(domain:string)->bool {
+    const bytes=domain.AsBytes(); if(bytes.Len()<1||bytes.Len()>253){return false;}
+    const labels=domain.Split(".");
+    for i in 0..labels.Len(){
+        const label=labels.Get(i).AsBytes();
+        if(label.Len()<1||label.Len()>63||!AlphaNum(label[0])||!AlphaNum(label[label.Len()-1])){return false;}
+        for j in 0..label.Len(){if(!AlphaNum(label[j])&&label[j]!=45){return false;}}
+    }
+    return true;
+}
+fn ValidAddress(address:string)->bool {
+    if(address.AsBytes().Len()<3||address.AsBytes().Len()>254){return false;}
+    const parts=address.Split("@");if(parts.Len()!=2){return false;}
+    const local=parts.Get(0);const raw=local.AsBytes();
+    if(raw.Len()<1||raw.Len()>64||local.StartsWith(".")||local.EndsWith(".")||local.Contains("..")||!ValidDomain(parts.Get(1))){return false;}
+    for i in 0..raw.Len(){const b=raw[i];if(!AlphaNum(b)&&b!=46&&b!=95&&b!=43&&b!=45){return false;}}
+    return true;
+}
+fn ValidEnvelope(from:string,to:List<string>,subject:string,body:string)->bool {
+    // Simple addr-spec subset, one bounded encoded-word, bounded header and body.
+    if(!ValidAddress(from)||to.Len()<1||to.Len()>16||subject.AsBytes().Len()>45||body.AsBytes().Len()>262144){return false;}
+    var total=0;const seen:Map<string,bool> = Map.New();
+    for i in 0..to.Len(){const address=to.Get(i);if(!ValidAddress(address)||seen.Has(address)){return false;}seen.Set(address,true);total+=address.AsBytes().Len()+2;if(total>900){return false;}}
+    const sb=subject.AsBytes();for i in 0..sb.Len(){if(sb[i]<32||sb[i]==127){return false;}}
+    return true;
+}
+fn ValidCredentials(user:string,pass:string)->bool {
+    if(user.AsBytes().Len()<1||user.AsBytes().Len()>128||pass.AsBytes().Len()<1||pass.AsBytes().Len()>128){return false;}
+    for text in [user,pass] {
+        const data=text.AsBytes();for i in 0..data.Len(){if(data[i]<32||data[i]>126){return false;}}
+    }
+    return true;
+}
+fn ValidLocalEndpoint(address:string)->bool {
+    if(!address.StartsWith("127.0.0.1:")){return false;}
+    const port=address.Substr(10,address.Len()-10);
+    if(port.Len()<1||port.Len()>5||!Digits(port)){return false;}
+    const n=ParseI32(port);return n>=1&&n<=65535&&ToString(n)==port;
+}
+pub class SmtpResult {
+    Ok: bool; Code: int64; Message: string; Error: string; UnknownOutcome: bool;
+}
+fn Result(ok:bool,code:int64,error:string,unknown:bool)->SmtpResult{
+    return new SmtpResult{Ok:ok,Code:code,Message:"",Error:error,UnknownOutcome:unknown};
+}
+// Application-supplied transport is a trusted embedding seam, not a trust assertion.
+// The maintained plaintext API admits only exact loopback; TLS child owns its
+// independently verified connection. Never pass untrusted implementations.
+pub interface TrustedSmtpWire {
+    fn WriteAll(data:bytes,deadline:int64)->bool;
+    fn ReadByte(deadline:int64)->int32;
+    fn Close();
+}
+class LocalWire implements TrustedSmtpWire {
+    private socket:int64;private readonly poll:bytes;private readonly one:bytes;
+    fn wait(interest:int32,deadline:int64)->bool{
+        self.poll[8]=interest;
+        while(Time.NowUs()<deadline){
+            const remaining=deadline-Time.NowUs();if(remaining<=0){return false;}
+            const n=Net.TcpPoll(self.poll,0,1,Math.Imin(1000,(remaining+999)/1000) as int32);
+            if(n<0){return false;}
+            if(n>0){const mask=self.poll[12];return (mask%(interest*2))>=interest&&Time.NowUs()<deadline;}
+        }
+        return false;
+    }
+    fn WriteAll(data:bytes,deadline:int64)->bool{
+        var offset:int32=0;
+        while(offset<data.Len()&&Time.NowUs()<deadline){
+            const n=Net.TryTcpSendWindow(self.socket,data,offset,data.Len()-offset);
+            if(n==-1){if(!self.wait(2,deadline)){return false;}continue;}
+            if(n<=0){return false;}offset+=n as int32;
+        }
+        return offset==data.Len();
+    }
+    fn ReadByte(deadline:int64)->int32{
+        while(Time.NowUs()<deadline){
+            const n=Net.TryTcpRecvInto(self.socket,self.one,0,1);
+            if(n==-1){if(!self.wait(1,deadline)){return -1;}continue;}
+            if(n!=1){return -1;}return self.one[0];
+        }
+        return -1;
+    }
+    fn Close(){if(self.socket>0){Net.Close(self.socket);self.socket=-1;}}
+}
+fn localWire(socket:int64)->TrustedSmtpWire{
+    const poll=Bytes.New(16);var id=socket;
+    for i in 0..8{poll[i]=(id%256) as int32;id/=256;}
+    return new LocalWire{socket:socket,poll:poll,one:Bytes.New(1)};
+}
+class WireReply { Ok:bool; Code:int64; Plain:bool; }
+fn badReply()->WireReply{return new WireReply{Ok:false,Code:0,Plain:false};}
+fn replyLine(wire:TrustedSmtpWire,deadline:int64)->string{
+    const data=Bytes.New(512);var count:int32=0;
+    while(count<512){
+        const b=wire.ReadByte(deadline);if(b<0){return "";}
+        if(b==10){if(count<1||data[count-1]!=13){return "";}return data.Slice(0,count-1).AsString();}
+        if(count>0&&data[count-1]==13){return "";}
+        if(b!=13&&(b<32||b>126)){return "";}data[count]=b;count+=1;
+    }
+    return "";
+}
+fn readReply(wire:TrustedSmtpWire,deadline:int64)->WireReply{
+    var expected:int64=0;var plain=false;
+    for i in 0..32{
+        const line=replyLine(wire,deadline);
+        if(line.Len()<3){return badReply();}
+        const prefix=line.Substr(0,3);if(!Digits(prefix)){return badReply();}
+        const code=prefix.ToI64();if(code<200||code>599||(i>0&&code!=expected)){return badReply();}
+        expected=code;
+        if(line.Len()==3){return new WireReply{Ok:true,Code:code,Plain:plain};}
+        const delimiter=line.Substr(3,1);if(delimiter!=" "&&delimiter!="-"){return badReply();}
+        const text=line.Substr(4,line.Len()-4).ToUpper();
+        if(text.StartsWith("AUTH ")){const tokens=text.Split(" ");for j in 1..tokens.Len(){if(tokens.Get(j)=="PLAIN"){plain=true;}}}
+        if(delimiter==" "){return new WireReply{Ok:true,Code:code,Plain:plain};}
+    }
+    return badReply();
+}
+fn exchange(wire:TrustedSmtpWire,text:string,deadline:int64)->WireReply{
+    if(text==""||!wire.WriteAll(text.AsBytes(),deadline)){return badReply();}
+    return readReply(wire,deadline);
+}
+fn reject(wire:TrustedSmtpWire,reply:WireReply,error:string)->SmtpResult{wire.Close();return Result(false,reply.Code,error,false);}
+pub fn ValidSubmission(domain:string,from:string,to:List<string>,subject:string,body:string,user:string,pass:string,authenticate:bool)->bool{
+    return ValidDomain(domain)&&ValidEnvelope(from,to,subject,body)&&(!authenticate||ValidCredentials(user,pass));
+}
+// Single absolute deadline, one complete submission, close exactly once. No
+// hidden fallback/reconnect or message replay. After 354, incomplete DATA
+// write or final response is uncertain; a known rejection remains known.
+pub fn SubmitOwnedWire(wire:TrustedSmtpWire,domain:string,from:string,to:List<string>,subject:string,body:string,user:string,pass:string,authenticate:bool,deadline:int64)->SmtpResult{
+    const now=Time.NowUs();
+    if(deadline<=now||deadline-now>60000000||!ValidSubmission(domain,from,to,subject,body,user,pass,authenticate)){wire.Close();return Result(false,0,"invalid_submission",false);}
+    var r=readReply(wire,deadline);if(!r.Ok||r.Code!=220){return reject(wire,r,"unexpected greeting");}
+    if(authenticate){
+        r=exchange(wire,Ehlo(domain),deadline);
+        if(!r.Ok||r.Code!=250||!r.Plain){return reject(wire,r,"AUTH PLAIN not advertised");}
+        r=exchange(wire,AuthPlainLine(user,pass),deadline);
+        if(r.Ok&&r.Code==334){r=exchange(wire,AuthPlainPayload(user,pass)+CRLF(),deadline);}
+        if(!r.Ok||r.Code!=235){return reject(wire,r,"AUTH failed");}
+    }else{
+        r=exchange(wire,Helo(domain),deadline);if(!r.Ok||r.Code!=250){return reject(wire,r,"HELO rejected");}
+    }
+    r=exchange(wire,MailFrom(from),deadline);if(!r.Ok||r.Code!=250){return reject(wire,r,"MAIL FROM rejected");}
+    for i in 0..to.Len(){r=exchange(wire,RcptTo(to.Get(i)),deadline);if(!r.Ok||(r.Code!=250&&r.Code!=251)){return reject(wire,r,"RCPT TO rejected");}}
+    r=exchange(wire,DataCommand(),deadline);if(!r.Ok||r.Code!=354){return reject(wire,r,"DATA rejected");}
+    const payload=DotStuff(BuildMessage(from,to,subject,body))+CRLF()+"."+CRLF();
+    r=exchange(wire,payload,deadline);
+    if(!r.Ok){wire.Close();return Result(false,0,"unknown_delivery",true);}
+    if(r.Code!=250){return reject(wire,r,"message rejected");}
+    // Server already accepted DATA: QUIT failure cannot undo acceptance.
+    const bye=exchange(wire,QuitCommand(),deadline);wire.Close();return Result(true,250,"",false);
+}
+pub fn SmtpSendLocalBounded(hostport:string,domain:string,from:string,to:List<string>,subject:string,body:string,user:string,pass:string,authenticate:bool,timeoutMs:int32)->SmtpResult{
+    if(hostport==""){return Result(false,0,"empty host",false);}
+    if(!ValidLocalEndpoint(hostport)||timeoutMs<1||timeoutMs>60000||!ValidSubmission(domain,from,to,subject,body,user,pass,authenticate)){return Result(false,0,"invalid_submission",false);}
+    const deadline=Time.NowUs()+(timeoutMs as int64)*1000;
+    const socket=Net.TryTcpOpen(hostport,timeoutMs);if(socket<=0){return Result(false,0,"connect failed",false);}
+    if(Time.NowUs()>=deadline){Net.Close(socket);return Result(false,0,"timeout",false);}
+    Net.TcpSetNonblocking(socket,true);
+    return SubmitOwnedWire(localWire(socket),domain,from,to,subject,body,user,pass,authenticate,deadline);
+}
+pub fn SmtpSend(hostport:string,domain:string,from:string,to:List<string>,subject:string,body:string)->SmtpResult{
+    return SmtpSendLocalBounded(hostport,domain,from,to,subject,body,"","",false,10000);
+}
+pub fn SmtpSendAuth(hostport:string,domain:string,from:string,to:List<string>,subject:string,body:string,user:string,pass:string)->SmtpResult{
+    return SmtpSendLocalBounded(hostport,domain,from,to,subject,body,user,pass,true,10000);
+}

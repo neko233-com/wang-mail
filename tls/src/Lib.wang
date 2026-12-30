@@ -1,0 +1,28 @@
+// Optional implicit verified TLS submission; no STARTTLS or plaintext fallback.
+import Mail;
+import TlsRaw;
+
+class SecureWire implements Mail.TrustedSmtpWire {
+    private readonly pipe:TlsRaw.Pipe;
+    fn WriteAll(data:bytes,deadline:int64)->bool{return self.pipe.IsVerified()&&self.pipe.WriteAll(data,deadline).Ok;}
+    fn ReadByte(deadline:int64)->int32{
+        if(!self.pipe.IsVerified()){return -1;}
+        const r=self.pipe.ReadExact(1,deadline);if(!r.Ok||r.Data.Len()!=1){return -1;}return r.Data[0];
+    }
+    fn Close(){self.pipe.Close();}
+}
+fn Failed(error:string)->Mail.SmtpResult{
+    return new Mail.SmtpResult{Ok:false,Code:0,Message:"",Error:error,UnknownOutcome:false};
+}
+// Caller provides independent numeric endpoint, trusted certificate name and DER CA.
+// Implicit TLS is authenticated before any greeting read, AUTH or envelope bytes.
+pub fn SmtpSendVerified(endpoint:string,trustedName:string,caDer:bytes,domain:string,from:string,to:List<string>,subject:string,body:string,user:string,pass:string,authenticate:bool,timeoutMs:int32)->Mail.SmtpResult{
+    if(timeoutMs<1||timeoutMs>60000||!TlsRaw.ValidEndpoint(endpoint)||!TlsRaw.ValidName(trustedName)||caDer.Len()<1||caDer.Len()>16384||!Mail.ValidSubmission(domain,from,to,subject,body,user,pass,authenticate)){return Failed("invalid_submission");}
+    const deadline=Time.NowUs()+(timeoutMs as int64)*1000;
+    const pipe=TlsRaw.Open(endpoint,trustedName,caDer.Slice(0,caDer.Len()),deadline);
+    if(!pipe.IsOpen()){pipe.Close();return Failed("tls_admission_failed");}
+    const upgrade=pipe.Upgrade(deadline);
+    if(!upgrade.Ok||!pipe.IsVerified()){pipe.Close();return Failed("tls_verification_failed");}
+    const wire:Mail.TrustedSmtpWire=new SecureWire{pipe:pipe};
+    return Mail.SubmitOwnedWire(wire,domain,from,to,subject,body,user,pass,authenticate,deadline);
+}

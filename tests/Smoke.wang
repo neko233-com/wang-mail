@@ -1,0 +1,8 @@
+import "../src/Lib.wang" as Mail;
+
+fn main() {
+    const to: List<string> = List.New();
+    to.Push("neko@example.com");
+    Io.Println(Mail.BuildMessage("from@example.com", to, "Hi", "hello"));
+    Io.Println(Mail.MailFrom("from@example.com"));
+}
